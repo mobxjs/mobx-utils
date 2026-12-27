@@ -132,3 +132,101 @@ test("map", () => {
         x.delete("a")
     })
 })
+
+test("set additions and deletions report the set path and root", () => {
+    const root = observable({ items: observable.set<number>() })
+    const events: any[] = []
+    const dispose = deepObserve(root, (change, path, target) => {
+        expect(target).toBe(root)
+        expect(change.object).toBe(root.items)
+        events.push([path, change.type])
+    })
+
+    root.items.add(1).add(2).add(2)
+    root.items.delete(1)
+    root.items.clear()
+    dispose()
+    root.items.add(3)
+    expect(events).toEqual([
+        ["items", "add"],
+        ["items", "add"],
+        ["items", "delete"],
+        ["items", "delete"],
+    ])
+})
+
+test("root set observes the stored observable when adding a plain object", () => {
+    const root = observable.set<{ nested: { value: number } }>()
+    const events: string[] = []
+    const dispose = deepObserve(root, (change, path) => events.push(change.type + ":" + path))
+    const input = { nested: { value: 0 } }
+    root.add(input)
+    const stored = Array.from(root)[0]
+    expect(stored).not.toBe(input)
+    stored.nested.value++
+    root.delete(stored)
+    stored.nested.value++
+    root.add(stored)
+    stored.nested.value++
+    dispose()
+    stored.nested.value++
+    expect(events).toEqual(["add:", "update:0/nested", "delete:", "add:", "update:0/nested"])
+})
+
+test("set paths follow iteration order after deletions, additions and clear", () => {
+    const first = observable({ value: 0 })
+    const second = observable({ value: 0 })
+    const third = observable({ value: 0 })
+    const root = observable({ items: observable.set<any>(["a", first, second]) })
+    const paths: string[] = []
+    const dispose = deepObserve(root, (change, path) => {
+        if (change.type === "update") paths.push(path)
+    })
+    first.value++
+    second.value++
+    root.items.delete("a")
+    root.items.delete(first)
+    root.items.add(third)
+    first.value++
+    third.value++
+    second.value++
+    root.items.clear()
+    second.value++
+    third.value++
+    dispose()
+    expect(paths).toEqual(["items/1", "items/2", "items/1", "items/0"])
+})
+
+test("removing a parent detaches the set and its members", () => {
+    const item = observable({ value: 0 })
+    const set = observable.set([item])
+    const root = observable.array([set])
+    const paths: string[] = []
+    const dispose = deepObserve(root, (change, path) => paths.push(path))
+    item.value++
+    root.pop()
+    item.value++
+    set.clear()
+    dispose()
+    expect(paths).toEqual(["0/0", ""])
+})
+
+test("a set added later keeps nested paths through a map and checks for aliases", () => {
+    const item = observable({ count: 0 })
+    const members = observable.set<any>([0, null, item])
+    const root = observable.map<string, any>()
+    const events: string[] = []
+    const dispose = deepObserve(root, (change, path) => {
+        if (change.observableKind === "set") {
+            expect(change.object).toBe(members)
+        }
+        events.push(path)
+    })
+    root.set("items", members)
+    item.count++
+    members.delete(0)
+    expect(() => root.set("other", item)).toThrow("it already exists at 'items/1'")
+    item.count++
+    dispose()
+    expect(events).toEqual(["", "items/2", "items", "items/1"])
+})

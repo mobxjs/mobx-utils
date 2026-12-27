@@ -598,6 +598,9 @@ It is like `observe` from mobx, but applied recursively, including all future ch
 
 Note that the given object cannot ever contain cycles and should be a tree.
 
+Observable set additions and deletions report the path of the set. Changes
+inside a member use its current zero-based position in iteration order.
+
 As benefit: path and root will be provided in the callback, so the signature of the listener is
 (change, path, root) => void
 

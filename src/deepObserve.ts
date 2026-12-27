@@ -1,28 +1,32 @@
 import {
     observe,
     isObservableMap,
+    isObservableSet,
     isObservableObject,
     isObservableArray,
     IObjectDidChange,
     IArrayDidChange,
     IMapDidChange,
+    ISetDidChange,
     values,
     entries,
 } from "mobx"
 import { IDisposer } from "./utils"
 
-type IChange = IObjectDidChange | IArrayDidChange | IMapDidChange
+type IChange = IObjectDidChange | IArrayDidChange | IMapDidChange | ISetDidChange
 
 type Entry = {
     dispose: IDisposer
     path: string
     parent: Entry | undefined
+    refreshSetPaths?: () => void
 }
 
 function buildPath(entry: Entry | undefined): string {
     if (!entry) return "ROOT"
     const res: string[] = []
     while (entry.parent) {
+        entry.parent.refreshSetPaths?.()
         res.push(entry.path)
         entry = entry.parent
     }
@@ -30,7 +34,12 @@ function buildPath(entry: Entry | undefined): string {
 }
 
 function isRecursivelyObservable(thing: any) {
-    return isObservableObject(thing) || isObservableArray(thing) || isObservableMap(thing)
+    return (
+        isObservableObject(thing) ||
+        isObservableArray(thing) ||
+        isObservableMap(thing) ||
+        isObservableSet(thing)
+    )
 }
 
 /**
@@ -38,6 +47,9 @@ function isRecursivelyObservable(thing: any) {
  * It is like `observe` from mobx, but applied recursively, including all future children.
  *
  * Note that the given object cannot ever contain cycles and should be a tree.
+ *
+ * Observable set additions and deletions report the path of the set. Changes
+ * inside a member use its current zero-based position in iteration order.
  *
  * As benefit: path and root will be provided in the callback, so the signature of the listener is
  * (change, path, root) => void
@@ -64,6 +76,30 @@ export function deepObserve<T = any>(
     }
 
     function processChange(change: IChange, parent: Entry) {
+        if (change.observableKind === "set") {
+            const set = change.object
+            if (change.type === "add") {
+                const index = set.size - 1
+                // MobX reports the original input, even when it stored an observable copy.
+                const member = set.has(change.newValue) ? change.newValue : values(set)[index]
+                observeRecursively(member, parent, "" + index)
+            } else {
+                unobserveRecursively(change.oldValue)
+                // clear() emits one deletion per member. Reindex only when a
+                // remaining child needs a path, once for all pending deletions.
+                if (!parent.refreshSetPaths) {
+                    parent.refreshSetPaths = () => {
+                        values(set).forEach((member, index) => {
+                            if (!isRecursivelyObservable(member)) return
+                            const entry = entrySet.get(member)
+                            if (entry) entry.path = "" + index
+                        })
+                        parent.refreshSetPaths = undefined
+                    }
+                }
+            }
+            return
+        }
         switch (change.type) {
             // Object changes
             case "add": // also for map
@@ -102,6 +138,7 @@ export function deepObserve<T = any>(
         if (isRecursivelyObservable(thing)) {
             const entry = entrySet.get(thing)
             if (entry) {
+                entry.parent?.refreshSetPaths?.()
                 if (entry.parent !== parent || entry.path !== path)
                     // MWE: this constraint is artificial, and this tool could be made to work with cycles,
                     // but it increases administration complexity, has tricky edge cases and the meaning of 'path'
@@ -118,7 +155,15 @@ export function deepObserve<T = any>(
                     dispose: observe(thing, genericListener),
                 }
                 entrySet.set(thing, entry)
-                entries(thing).forEach(([key, value]) => observeRecursively(value, entry, "" + key))
+                if (isObservableSet(thing)) {
+                    values(thing).forEach((value, index) =>
+                        observeRecursively(value, entry, "" + index)
+                    )
+                } else {
+                    entries(thing).forEach(([key, value]) =>
+                        observeRecursively(value, entry, "" + key)
+                    )
+                }
             }
         }
     }
